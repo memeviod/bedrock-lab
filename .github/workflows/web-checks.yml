@@ -1,0 +1,50 @@
+name: Web checks
+
+on:
+  push:
+    paths:
+      - 'server.js'
+      - 'index.html'
+      - 'manifest.json'
+      - 'package.json'
+      - '.github/workflows/web-checks.yml'
+  pull_request:
+    paths:
+      - 'server.js'
+      - 'index.html'
+      - 'manifest.json'
+      - 'package.json'
+      - '.github/workflows/web-checks.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Check JavaScript and JSON syntax
+        run: |
+          node --check server.js
+          node -e "JSON.parse(require('fs').readFileSync('package.json')); JSON.parse(require('fs').readFileSync('manifest.json'))"
+          python3 -c "import re,pathlib; h=pathlib.Path('index.html').read_text(); scripts=re.findall(r'<script(?:\s[^>]*)?>([\s\S]*?)</script\s*>',h,re.I); assert scripts, 'No inline scripts found'; pathlib.Path('/tmp/bedrock-inline.js').write_text('\n;\n'.join(scripts))"
+          node --check /tmp/bedrock-inline.js
+      - name: Smoke test local server
+        run: |
+          PORT=18765 node server.js > /tmp/bedrock-server.log 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          for i in {1..20}; do
+            if curl --silent --fail http://127.0.0.1:18765/ -o /tmp/bedrock-home.html; then break; fi
+            sleep 1
+          done
+          grep -qi 'Bedrock Lab' /tmp/bedrock-home.html
+          curl --silent --fail http://127.0.0.1:18765/manifest.json | node -e "let s='';process.stdin.on('data',c=>s+=c).on('end',()=>{if(JSON.parse(s).name!=='Bedrock Lab')process.exit(1)})"
+          status=$(curl --silent -o /dev/null -w '%{http_code}' 'http://127.0.0.1:18765/api/download?mod=bad&file=bad')
+          test "$status" = 400
